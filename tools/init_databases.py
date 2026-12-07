@@ -64,6 +64,7 @@ SettingsTables: tablestype = [
         ("uid",              "BIGINT"),
         ("roll_reminder_dm", "bool"),
         ("roll_auto_sell",   "bool"),
+        ("timezone",         "varchar(256)"),
     ]),
 ]
 DeweyPermissionsTables: tablestype = [

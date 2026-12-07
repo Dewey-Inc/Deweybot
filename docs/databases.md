@@ -87,6 +87,7 @@ One Dewey database has several tables, and their contents are as follows:
 |uid              |BIGINT      |Discord user ID|
 |roll_reminder_dm |bool        |Reminder to roll setting|
 |roll_auto_sell   |bool        |Setting to auto sell|
+|timezone         |varchar(256)|Default reminder time zone|
 
 
 ## Dewey Settings Table(s)
