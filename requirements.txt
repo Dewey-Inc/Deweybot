@@ -2,7 +2,6 @@ discord.py
 pyyaml
 pillow
 pymysql
-sqlite3
 dateparser
 tzdata
 pytz
