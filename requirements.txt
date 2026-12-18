@@ -4,4 +4,3 @@ pillow
 pymysql
 dateparser
 tzdata
-pytz

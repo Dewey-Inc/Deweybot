@@ -1,9 +1,10 @@
+import asyncio
+import zoneinfo
 from datetime import datetime, timedelta
 
 import dateparser
 import discord
 from discord.ext import tasks
-from pytz.exceptions import UnknownTimeZoneError
 
 import Bot
 import other.Logger as Logger
@@ -11,6 +12,22 @@ import other.Settings as Settings
 
 
 remindme_settings = Settings.Settings()
+
+timezones: dict[str, str] = {
+    tz.lower(): tz for tz in sorted(zoneinfo.available_timezones())
+    if "/" in tz and not tz.startswith((
+        # exclude legacy and non-standard names
+        "Etc/",
+        "SystemV/",
+        "posix/",
+        "right/",
+        "US/",
+        "Canada/",
+        "Brazil/",
+        "Chile/",
+        "Mexico/",
+    ))
+}
 
 
 class Reminder:
@@ -25,7 +42,7 @@ class Reminder:
 
 class TimeSelectModal(discord.ui.Modal, title="When would you like to be reminded?"):
     time = discord.ui.TextInput(required=True, label="Time", placeholder="e.g. \"2026-12-07\", \"tomorrow at 11:30 AM\", \"March 3rd\"")
-    zone = discord.ui.TextInput(required=False, label="Time Zone", placeholder="e.g. \"GMT\", \"America/Phoenix\", \"UTC+3\"")
+    zone = discord.ui.TextInput(required=False, label="Time Zone", placeholder="e.g. \"America/Phoenix\", \"Europe/Athens\", \"Asia/Seoul\"")
 
     def __init__(self, reminder: Reminder) -> None:
         super().__init__()
@@ -35,11 +52,11 @@ class TimeSelectModal(discord.ui.Modal, title="When would you like to be reminde
         r = self.reminder
         if not (reminder := await confirmReminder(ctx=interaction, time=self.time.value, zone=self.zone.value)):
             return
-        when, message = reminder
+        when, _ = reminder
         setReminder(r.uid, r.made, when, r.note, r.message, r.guild, r.channel)
 
 class ReminderView(discord.ui.LayoutView):
-    class Buttons(discord.ui.ActionRow):
+    class RemindRow(discord.ui.ActionRow):
         @discord.ui.button(label="Remind me again later", style=discord.ButtonStyle.primary)
         async def remind_again(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
             assert self.view, "remind again run outside view"
@@ -53,7 +70,7 @@ class ReminderView(discord.ui.LayoutView):
             discord.ui.TextDisplay(f"""Hello I'm here to remind you of a thing you left on <t:{reminder.made}>{f" (https://discord.com/channels/{reminder.guild}/{reminder.channel}/{reminder.message})"
                                 if reminder.guild and reminder.channel and reminder.message else ""} {f"```{reminder.note}```" if reminder.note else ""}"""),
             discord.ui.Separator(),
-            self.Buttons()
+            self.RemindRow()
         )
 
         self.add_item(container)
@@ -61,7 +78,7 @@ class ReminderView(discord.ui.LayoutView):
 class ConfirmView(discord.ui.LayoutView):
     message: discord.Message | None
 
-    class Buttons(discord.ui.ActionRow):
+    class ConfirmRow(discord.ui.ActionRow):
         @discord.ui.button(label="Confirm", style=discord.ButtonStyle.success, custom_id="confirm")
         async def confirm(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
             assert self.view, "confirm run outside view"
@@ -71,52 +88,78 @@ class ConfirmView(discord.ui.LayoutView):
         async def cancel(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
             assert self.view, "cancel run outside view"
             await self.view.finish(interaction=interaction, confirm=False)
+    
+    class SetZoneRow(discord.ui.ActionRow):
+        @discord.ui.button(label="Set time zone as default", style=discord.ButtonStyle.secondary, custom_id="setzone")
+        async def setzone(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+            assert self.view, "setzone run outside view"
+            remindme_settings.set_setting(uid=interaction.user.id, name="timezone", value=self.view.zone)
+            await interaction.response.send_message(f"Your default time zone is now {self.view.zone}.", ephemeral=True)
 
     def __init__(self, uid:int, dt:datetime) -> None:
         super().__init__(timeout=60)
         self.uid = uid
+        self.dt = dt
+
         self.confirm = False
+        self.done = asyncio.Event()
 
         self.when = int(dt.timestamp())
-        zone = getattr(dt.tzinfo, "zone", None) or (dt.tzname() or "")
-        offset = f" ({fmt})" if (fmt := format_offset(dt.utcoffset())) and fmt != zone else ""
+        self.zone = str(dt.tzinfo)
+        offset = format_offset(dt.utcoffset())
 
         self.header = discord.ui.TextDisplay("# Confirm reminder")
         self.body = discord.ui.TextDisplay(f"You'll receive a reminder on <t:{self.when}>. Is that ok?")
-        self.footer = discord.ui.TextDisplay(f"-# Time zone: {zone}{offset} - {dt:%Y-%m-%d at %H:%M}")
+        self.footer = discord.ui.TextDisplay(f"-# {self.zone} ({offset}) - {dt:%Y-%m-%d at %H:%M}")
         self.separator = discord.ui.Separator()
-        self.buttons = self.Buttons()
+        self.buttons = self.ConfirmRow()
 
-        self.container = discord.ui.Container(self.header, self.body, self.footer, self.separator, self.buttons)
+        self.container = discord.ui.Container(
+            self.header,
+            self.body,
+            *([self.footer] if self.dt.tzinfo else []), # don't show the time zone if there is none
+            self.separator,
+            self.buttons,
+        )
         self.add_item(self.container)
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
-        if interaction.user.id != self.uid:
+        if not self.done.is_set() and interaction.user.id != self.uid:
             await interaction.response.send_message(content="You didn't request this reminder!", ephemeral=True)
             return False
         return True
     
     async def finish(self, interaction: discord.Interaction | None, confirm: bool) -> None:
+        if self.done.is_set():
+            return
+
         self.confirm = confirm
+        self.done.set()
 
         self.header.content = "## Reminder set" if confirm else "## Reminder cancelled"
         self.body.content = f"I'll DM you on <t:{self.when}>." if confirm else "You won't be reminded."
 
-        self.container.remove_item(self.separator)
         self.container.remove_item(self.buttons)
 
         if confirm:
+            self.timeout = None
             self.container.accent_color = discord.Color.green()
+            if self.dt.tzinfo:
+                self.container.add_item(self.SetZoneRow())
+            else:
+                self.stop()
+                self.container.remove_item(self.separator)
         else:
+            self.stop()
             self.container.accent_color = discord.Color.red()
-            self.container.remove_item(self.footer)
+            self.container.remove_item(self.separator)
+            if self.dt.tzinfo:
+                self.container.remove_item(self.footer)
         
         if interaction:
             await interaction.response.edit_message(view=self)
         elif self.message:
             await self.message.edit(view=self)
-
-        self.stop()
     
     async def on_timeout(self) -> None:
         await self.finish(interaction=None, confirm=False)
@@ -157,25 +200,35 @@ def getReminders(whose: None | int = None) -> list[Reminder]:
 async def confirmReminder(ctx : discord.Interaction, time:str, zone:str) -> tuple[int, int] | None:
     await ctx.response.defer()
 
-    if not zone:
-        if not (tz_setting := remindme_settings.get_setting(uid=ctx.user.id, name="timezone")):
-            await ctx.followup.send("You need to set a time zone with `/remindme settings time-zone` first")
+    dt = dateparser.parse(
+        date_string=time,
+        settings={
+            "RETURN_AS_TIMEZONE_AWARE": False,
+            "PARSERS": ["timestamp", "relative-time"],
+        },
+    )
+
+    if not dt:
+        if not zone:
+            if not (tz_setting := remindme_settings.get_setting(uid=ctx.user.id, name="timezone")):
+                await ctx.followup.send("Setting an absolute time requires a time zone!")
+                return
+            assert type(tz_setting) == str, "time zone setting returned non-string"
+            zone = tz_setting
+
+        if not (tz := timezones.get(zone.lower().strip())):
+            await ctx.followup.send("Please enter a valid time zone.")
             return
-        assert type(tz_setting) == str, "time zone setting returned non-string"
-        zone = tz_setting
     
-    try:
         dt = dateparser.parse(
             date_string=time,
             settings={
-                "TIMEZONE": zone,
+                "TIMEZONE": tz,
                 "RETURN_AS_TIMEZONE_AWARE": True,
-                "PREFER_DATES_FROM": "future"
+                "PREFER_DATES_FROM": "future",
             },
         )
-    except UnknownTimeZoneError:
-        await ctx.followup.send("Couldn't parse the time zone")
-        return
+    
     if not dt:
         await ctx.followup.send("Couldn't parse the time")
         return
@@ -185,7 +238,7 @@ async def confirmReminder(ctx : discord.Interaction, time:str, zone:str) -> tupl
     message = view.message.id
     assert message, "response message ID not found"
 
-    await view.wait()
+    await view.done.wait()
     if not view.confirm:
         return
 
