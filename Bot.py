@@ -172,6 +172,7 @@ if DeweyConfig["gif-enabled"]: import commands.Gif
 if DeweyConfig["kfad-enabled"]: import commands.KFAD
 if DeweyConfig["deweycoins-enabled"]: import commands.Bank
 if DeweyConfig["obs-integration-enabled"]: import commands.OBS_Integration
+if DeweyConfig["reminders-enabled"]: import commands.Remindme
 import commands.Settings
 import commands.Other
 
