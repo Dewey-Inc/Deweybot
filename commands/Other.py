@@ -129,6 +129,8 @@ if Bot.DeweyConfig["honeypot"]:
 @discord.app_commands.allowed_installs(guilds=True, users=False)
 @discord.app_commands.check(predicate=Permissions.repeat_check)
 async def adminrepeat(ctx : discord.Interaction, what_said: str, channel: discord.TextChannel | discord.Thread | None = None, reply: str = "0"):
+    await ctx.response.defer(ephemeral=True)
+
     log_channel = await Channels.get_channel(channel_def=Channels.get_channels(channeltype=Channels.CHANNEL_REPEAT_LOG)[0])
 
     assert isinstance(log_channel,(discord.TextChannel,discord.Thread,discord.DMChannel)), "log channel assertion"
@@ -148,9 +150,7 @@ async def adminrepeat(ctx : discord.Interaction, what_said: str, channel: discor
         reply_message = await _channel.fetch_message(reply_int)
         await reply_message.reply(content=what_said)
 
-    await ctx.response.send_message(
-        f"okay!", ephemeral=True
-    )
+    await ctx.followup.send("okay!")
     await log_channel.send(f"{ctx.user.name} said `{what_said}`")
 
 if Bot.DeweyConfig["gacha-enabled"]:
